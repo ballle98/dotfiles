@@ -14,11 +14,19 @@ covers layout and the shell install; the rest of the durable context is under `a
 - `vscode/workspaces/*.code-workspace` - JSONC: comments **and trailing commas**, so
   `json.loads` fails. They reference outside repos by relative path (`../../../AqualinkD`),
   so they only resolve when those checkouts are siblings under `~/git/`.
-- `agents/<workspace>/AGENTS.md` + `agents/<workspace>/handoffs/` - durable environment
-  context and dated handoffs (`YYYY-MM-DD-HHMM-<topic>.md`). Read the matching one first;
-  archive or delete a handoff once folded into `AGENTS.md`. `agents/` is only partly
-  tracked (handoff files and workspace `AGENTS.md` yes, README indexes and `.opencode/`
-  no) - do not `git add -A` it by accident.
+- `agents/<workspace>/AGENTS.md` - durable environment context for one workspace; read
+  the matching one first. `agents/<workspace>/handoffs/` holds cross-tool handoff notes
+  (`YYYY-MM-DD-HHMM-<topic>.md`) for passing work between assistants (devin, agy, grok,
+  opencode). Handoffs are **gitignored**: fold anything durable into `AGENTS.md` instead
+  of relying on the file surviving. `agents/` is only partly tracked: workspace
+  `AGENTS.md`, `agents/README.md`, and an `.opencode/opencode.json` holding only
+  permissions/references yes; handoffs, `.opencode/plans/` and any host-only
+  `.opencode/` file no. Never put secrets in a config (see Safety), and do not
+  `git add -A` the folder.
+- `.opencode/opencode.json` (repo root) - plugin declaration only (`opencode-planner`);
+  tracked for the same reason as the workspace configs. opencode reads it when started
+  anywhere in this repo, and workspace configs under `agents/` add to it rather than
+  replacing it.
 - `systemd/user/rclone-pi-tmp.service` - user unit (not installed on this host;
   `~/mnt/pi-tmp` does not exist) that mounts `pi:/tmp`. `AqualinkD.code-workspace` still
   lists that missing path as a root folder.

@@ -1,2 +1,8 @@
 # Machine-specific / secret shell overrides.
 shell/bashrc.d/99-local.sh
+
+# opencode session plan files: per-session scratch, not durable context.
+**/.opencode/plans/
+
+# Cross-tool handoff notes: scratch for passing work between assistants.
+**/handoffs/

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-planner"],
+
+  // Roots of org.openhab.binding.ddwrt.code-workspace. Without these the sibling
+  // checkouts are "external" and reads/edits are rejected instead of prompted.
+  "permissions": [
+    { "action": "external_directory", "resource": "~/git/openhab-addons/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/git/openhab-distro/*", "effect": "allow" },
+
+    { "action": "read", "resource": "~/git/*/*", "effect": "allow" },
+
+    { "action": "edit", "resource": "~/git/openhab-addons/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/openhab-distro/*", "effect": "allow" }
+  ],
+
+  // Discoverability only; the permissions above are what actually grant access.
+  "references": {
+    "addons-ddwrt": {
+      "path": "~/git/openhab-addons/bundles/org.openhab.binding.ddwrt",
+      "description": "DD-WRT binding source"
+    },
+    "openhab-addons": {
+      "path": "~/git/openhab-addons",
+      "description": "openHAB add-ons monorepo: parent poms, BOM, sibling bindings"
+    },
+    "openhab-distro": {
+      "path": "~/git/openhab-distro",
+      "description": "openHAB distribution: launch app, runtime, bnd resolver inputs"
+    },
+    "distro-app": {
+      "path": "~/git/openhab-distro/launch/app",
+      "description": "openHAB distro app used to run and debug the binding"
+    }
+  }
+}

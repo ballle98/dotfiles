@@ -92,13 +92,14 @@ Verified host state - do not reuse 24.04 recipes from the validator wiki.
   `~/sysroots/pi-arm64` with `rsync --delete`, then use the workspace `make arm64` task.
 - Deploy before debug: `deploy-aqualinkd-pi` stages `/tmp/aqualinkd` on the Pi, and
   `run-aqualinkd-debug-pi` runs that staged binary, refusing a second copy.
-- Handoffs: `handoffs/YYYY-MM-DD-HHMM-<topic>.md` (see `handoffs/README.md`); record
-  branches, commands run, failures, and next steps, then archive or delete once folded in.
+- Handoffs: `handoffs/YYYY-MM-DD-HHMM-<topic>.md`, for passing work to another assistant
+  (devin, agy, grok, ...). They are **gitignored** - record branches, commands run, and
+  failures there, then fold anything durable into this file.
 - Don't commit secrets or keys. Follow `~/git/dotfiles/AGENTS.md`.
 
 ## Quick Links
 
-- Handoff (Wine setup): `handoffs/HANDOFF-wine11-ubuntu2604-setup.md`
+- Handoff (Wine setup, local and untracked): `handoffs/HANDOFF-wine11-ubuntu2604-setup.md`
 - Validator README / CONTRIBUTING: `~/git/aqualinkd-validator/{README,CONTRIBUTING}.md`
 - Wikis (local): `~/git/aqualinkd-validator.wiki/`, `~/git/AqualinkD.wiki/`
 - Workspace tasks: `~/git/dotfiles/vscode/workspaces/AqualinkD.code-workspace`

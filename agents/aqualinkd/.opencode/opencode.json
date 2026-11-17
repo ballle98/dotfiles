@@ -1,0 +1,44 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-planner"],
+
+  // Roots of AqualinkD.code-workspace. Without these the sibling checkouts are
+  // "external" and reads/edits are rejected instead of prompted.
+  "permissions": [
+    { "action": "external_directory", "resource": "~/git/AqualinkD/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/git/aqualinkd-validator/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/git/AqualinkD.wiki/*", "effect": "allow" },
+    { "action": "external_directory", "resource": "~/git/aqualinkd-validator.wiki/*", "effect": "allow" },
+
+    { "action": "read", "resource": "~/git/*/*", "effect": "allow" },
+
+    { "action": "edit", "resource": "~/git/AqualinkD/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/AqualinkD.wiki/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/aqualinkd-validator/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/git/aqualinkd-validator.wiki/*", "effect": "allow" }
+  ],
+
+  // Discoverability only; permissions above are what actually grant access.
+  "references": {
+    "aqualinkd": {
+      "path": "~/git/AqualinkD",
+      "description": "AqualinkD C daemon source and web assets"
+    },
+    "validator": {
+      "path": "~/git/aqualinkd-validator",
+      "description": "aqualinkd-validator Python package and Power Center helpers"
+    },
+    "validator-wiki": {
+      "path": "~/git/aqualinkd-validator.wiki",
+      "description": "Published validator documentation, including Jandy simulator setup"
+    },
+    "aqualinkd-wiki": {
+      "path": "~/git/AqualinkD.wiki",
+      "description": "Published AqualinkD documentation"
+    },
+    "dotfiles": {
+      "path": "~/git/dotfiles",
+      "description": "Scripts, workspaces and agent context shared by every checkout"
+    }
+  }
+}
