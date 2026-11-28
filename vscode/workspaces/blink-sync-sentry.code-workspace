@@ -1,0 +1,10 @@
+{
+	"folders": [
+		{
+			"path": "../../../blink-sync-sentry"
+		},
+		{
+			"path": "../../../blinkpy"
+		}
+	]
+}

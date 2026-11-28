@@ -154,6 +154,13 @@ generated `-runbundles` block must not be hand-edited; re-resolve instead. As of
   file is the record. The folder currently has no files.
 - Don't commit secrets or keys. Follow `~/git/dotfiles/AGENTS.md`.
 
+## Commits
+
+- Applies to commits in any repo in this workspace, not just `~/git/dotfiles`.
+- Lowercase imperative subject; body explains behavior or environment assumptions.
+- Required trailers:
+  `Assisted-by: <Tool>:<Model>` and `Signed-off-by: <Name> <email>`
+
 ## Quick Links
 
 - Workspace: `~/git/dotfiles/vscode/workspaces/org.openhab.binding.ddwrt.code-workspace`

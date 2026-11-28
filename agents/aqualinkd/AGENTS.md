@@ -97,6 +97,13 @@ Verified host state - do not reuse 24.04 recipes from the validator wiki.
   failures there, then fold anything durable into this file.
 - Don't commit secrets or keys. Follow `~/git/dotfiles/AGENTS.md`.
 
+## Commits
+
+- Applies to commits in any repo in this workspace, not just `~/git/dotfiles`.
+- Lowercase imperative subject; body explains behavior or environment assumptions.
+- Required trailers:
+  `Assisted-by: <Tool>:<Model>` and `Signed-off-by: <Name> <email>`
+
 ## Quick Links
 
 - Handoff (Wine setup, local and untracked): `handoffs/HANDOFF-wine11-ubuntu2604-setup.md`
