@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Export the current directory as a recursive diff against an empty directory.
+ts="$(date +%m-%d-%y_%H-%M-%S)"
+empty_dir="$(mktemp -d)"
+trap 'rmdir -- "$empty_dir"' EXIT
+
+diff -ruN --exclude="full-diff-${ts}.txt" "$empty_dir" . > "full-diff-${ts}.txt" || [ "$?" -eq 1 ]
