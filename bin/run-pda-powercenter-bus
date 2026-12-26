@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Run Power Center + PDA.exe on virtual RS485 bus WITHOUT AqualinkD
+# Useful for manual testing/debugging the Wine simulators on the bus
+
+set -euo pipefail
+
+AQUALINKD_DIR="${1:-$HOME/git/AqualinkD}"
+VALIDATOR_DIR="${2:-$HOME/git/aqualinkd-validator}"
+WINE_PREFIX="${3:-$HOME/.wine-aqualink}"
+PDA_WINE_PREFIX="${4:-${PDA_WINE_PREFIX:-$HOME/.wine-aqualink-pda}}"
+DISPLAY_MODE="${5:-${DISPLAY_MODE:-headless}}"
+
+VALIDATOR_DIR="${VALIDATOR_DIR:-$HOME/git/aqualinkd-validator}"
+BUS_BIN="$VALIDATOR_DIR/.venv/bin/aqualinkd-rs485-bus"
+SITE_TEMPLATE="$VALIDATOR_DIR/examples/aqualinkd-validator-rs485-bus.yaml"
+POWER_CENTER_HELPER="$VALIDATOR_DIR/contrib/power-center-helper/build/pwrcntr-control.exe"
+
+for command in awk find python3 readlink wine; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "ERROR: required command is not installed: $command" >&2
+    exit 1
+  fi
+done
+
+for required_file in "$BUS_BIN" "$SITE_TEMPLATE" "$POWER_CENTER_HELPER"; do
+  if [ ! -f "$required_file" ]; then
+    echo "ERROR: required file is missing: $required_file" >&2
+    exit 1
+  fi
+done
+
+if [ ! -d "$WINE_PREFIX" ]; then
+  echo "ERROR: Wine prefix not found: $WINE_PREFIX" >&2
+  exit 1
+fi
+
+if [ ! -d "$PDA_WINE_PREFIX" ]; then
+  echo "Creating private handheld Wine prefix at $PDA_WINE_PREFIX"
+  cp -a "$WINE_PREFIX" "$PDA_WINE_PREFIX"
+fi
+
+BUS_DIR="$(mktemp -d /tmp/aqualinkd-rs485-bus-debug.XXXXXX)"
+STATE_DIR="$(mktemp -d /tmp/aqualinkd-rs485-com.XXXXXX)"
+XVFB_PID=""
+X11VNC_PID=""
+BUS_PID=""
+PANEL_COM_CHANGED=false
+PDA_COM_CHANGED=false
+
+cleanup() {
+  status=$?
+  trap - EXIT HUP INT TERM
+
+  if [ -n "$X11VNC_PID" ] && kill -0 "$X11VNC_PID" 2>/dev/null; then
+    kill -TERM "$X11VNC_PID" 2>/dev/null || true
+  fi
+  if [ -n "$XVFB_PID" ] && kill -0 "$XVFB_PID" 2>/dev/null; then
+    kill -TERM "$XVFB_PID" 2>/dev/null || true
+  fi
+  if [ -n "$BUS_PID" ] && kill -0 "$BUS_PID" 2>/dev/null; then
+    kill -TERM "$BUS_PID" 2>/dev/null || true
+  fi
+
+  if [ "$PANEL_COM_CHANGED" = true ]; then
+    restore_com_state "$WINE_PREFIX" panel COM3 true
+  fi
+  if [ "$PDA_COM_CHANGED" = true ]; then
+    restore_com_state "$PDA_WINE_PREFIX" handheld COM3 true
+  fi
+  rm -rf "$STATE_DIR" "$BUS_DIR"
+  exit "$status"
+}
+trap cleanup EXIT HUP INT TERM
+
+backup_com_state() {
+  local prefix="$1" name="$2" port="$3"
+  local link="$prefix/dosdevices/${port,,}"
+  local state="$STATE_DIR/$name.state"
+  if [ -L "$link" ]; then
+    printf 'link\t%s\n' "$(readlink "$link")" >"$state"
+  else
+    printf 'missing\n' >"$state"
+  fi
+}
+
+restore_com_state() {
+  local prefix="$1" name="$2" port="$3" changed="$4"
+  local link="$prefix/dosdevices/${port,,}"
+  local state="$STATE_DIR/$name.state"
+  [ "$changed" = true ] || return 0
+  [ -f "$state" ] || return 0
+  if [ "$(cut -f1 "$state")" = "link" ]; then
+    local target
+    target="$(cut -f2- "$state")"
+    env WINEPREFIX="$prefix" wine reg add 'HKLM\Software\Wine\Ports' /v "$port" /d "$target" /f >/dev/null 2>&1 || true
+    [ -L "$link" ] && unlink "$link"
+    ln -s "$target" "$link"
+  else
+    env WINEPREFIX="$prefix" wine reg delete 'HKLM\Software\Wine\Ports' /v "$port" /f >/dev/null 2>&1 || true
+    [ -L "$link" ] && unlink "$link"
+  fi
+  env WINEPREFIX="$prefix" wineserver -k >/dev/null 2>&1 || true
+}
+
+configure_com_port() {
+  local prefix="$1" port="$2" target="$3"
+  local link="$prefix/dosdevices/${port,,}"
+  env WINEPREFIX="$prefix" wine reg add 'HKLM\Software\Wine\Ports' /v "$port" /d "$target" /f >/dev/null
+  [ -L "$link" ] && unlink "$link"
+  [ -e "$link" ] && { echo "ERROR: Wine port path not a symlink: $link" >&2; exit 1; }
+  ln -s "$target" "$link"
+  env WINEPREFIX="$prefix" wineserver -k >/dev/null 2>&1 || true
+}
+
+# Setup display
+if [ "$DISPLAY_MODE" = "headless" ]; then
+  echo "Starting Xvfb :99..."
+  Xvfb :99 -screen 0 1280x800x24 -nolisten tcp -ac >"$BUS_DIR/xvfb.log" 2>&1 &
+  XVFB_PID=$!
+  sleep 1
+  export DISPLAY=:99
+elif [ "$DISPLAY_MODE" = "vnc" ]; then
+  echo "Starting Xvfb :1 + x11vnc on port 5901..."
+  Xvfb :1 -screen 0 1280x800x24 -nolisten tcp -ac >"$BUS_DIR/xvfb.log" 2>&1 &
+  XVFB_PID=$!
+  sleep 1
+  x11vnc -display :1 -rfbport 5901 -rfbauth /dev/stdin -forever -shared -nopw <<< "aqualinkd" >"$BUS_DIR/x11vnc.log" 2>&1 &
+  X11VNC_PID=$!
+  sleep 2
+  export DISPLAY=:1
+  echo "VNC ready: vncviewer localhost:5901 (password: aqualinkd)"
+else
+  export DISPLAY="${DISPLAY:-:0}"
+fi
+
+# Start virtual RS485 bus (3 nodes: panel, handheld, aqd-1)
+"$BUS_BIN" --run-dir "$BUS_DIR" --node panel --node handheld --node aqd-1 >"$BUS_DIR/bus.stdout" 2>&1 &
+BUS_PID=$!
+
+for _ in {1..100}; do
+  [ -f "$BUS_DIR/ready.json" ] && break
+  kill -0 "$BUS_PID" 2>/dev/null || { echo "ERROR: bus exited" >&2; sed -n '1,50p' "$BUS_DIR/bus.stdout" >&2; exit 1; }
+  sleep 0.05
+done
+
+PANEL_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["panel"]["slave"])' "$BUS_DIR/ready.json")"
+HANDHELD_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["handheld"]["slave"])' "$BUS_DIR/ready.json")"
+AQUALINKD_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["aqd-1"]["slave"])' "$BUS_DIR/ready.json")"
+
+for tty in "$PANEL_TTY" "$HANDHELD_TTY" "$AQUALINKD_TTY"; do
+  [ -c "$tty" ] || { echo "ERROR: not a character device: $tty" >&2; exit 1; }
+done
+
+# Configure Wine COM3 for both prefixes
+backup_com_state "$WINE_PREFIX" panel COM3
+backup_com_state "$PDA_WINE_PREFIX" handheld COM3
+PANEL_COM_CHANGED=true
+PDA_COM_CHANGED=true
+configure_com_port "$WINE_PREFIX" COM3 "$PANEL_TTY"
+configure_com_port "$PDA_WINE_PREFIX" COM3 "$HANDHELD_TTY"
+
+echo "========================================="
+echo "Power Center + PDA.exe on virtual RS485 bus"
+echo "========================================="
+echo "Bus dir:        $BUS_DIR"
+echo "Bus capture:    $BUS_DIR/rs485-bus.jsonl"
+echo "Power Center:   $PANEL_TTY (Wine COM3)"
+echo "PDA.exe:        $HANDHELD_TTY (Wine COM3)"
+echo "AqualinkD PTY:  $AQUALINKD_TTY (unused - reserved for future use)"
+echo "Display mode:   $DISPLAY_MODE"
+[ "$DISPLAY_MODE" = "vnc" ] && echo "VNC:            vncviewer localhost:5901 (pass: aqualinkd)"
+echo "========================================="
+echo ""
+echo "Starting Power Center (Pwrcntr.exe + Simio.exe)..."
+
+# Start Simio.exe (I/O simulator)
+env WINEPREFIX="$WINE_PREFIX" wine "$WINE_PREFIX/drive_c/Program Files (x86)/Alwin32/Simio.exe" >"$BUS_DIR/simio.log" 2>&1 &
+SIMIO_PID=$!
+
+# Start Pwrcntr.exe (Power Center)
+env WINEPREFIX="$WINE_PREFIX" wine "$WINE_PREFIX/drive_c/Program Files (x86)/Alwin32/Pwrcntr.exe" >"$BUS_DIR/pwrcntr.log" 2>&1 &
+PWRCNTR_PID=$!
+
+# Start PDA.exe in handheld prefix
+echo "Starting PDA.exe..."
+env WINEPREFIX="$PDA_WINE_PREFIX" wine "$PDA_WINE_PREFIX/drive_c/Program Files (x86)/Alwin32/PDA.exe" >"$BUS_DIR/pda.log" 2>&1 &
+PDA_PID=$!
+
+sleep 3
+
+# Configure Power Center via helper (model, port, power on)
+echo "Configuring Power Center (model, COM3, power on)..."
+runuser --user "$(stat -c %U "$WINE_PREFIX")" -- env WINEPREFIX="$WINE_PREFIX" DISPLAY="$DISPLAY" wine "$POWER_CENTER_HELPER" model "B29231 (16 Combo)" 2>/dev/null || true
+runuser --user "$(stat -c %U "$WINE_PREFIX")" -- env WINEPREFIX="$WINE_PREFIX" DISPLAY="$DISPLAY" wine "$POWER_CENTER_HELPER" port COM3 2>/dev/null || true
+runuser --user "$(stat -c %U "$WINE_PREFIX")" -- env WINEPREFIX="$WINE_PREFIX" DISPLAY="$DISPLAY" wine "$POWER_CENTER_HELPER" power toggle 2>/dev/null || true
+
+# Power on PDA.exe
+echo "Powering on PDA.exe (Alt+S)..."
+if command -v xdotool >/dev/null 2>&1; then
+  if [ "$DISPLAY_MODE" = "headless" ] || [ "$DISPLAY_MODE" = "vnc" ]; then
+    runuser --user "$(stat -c %U "$WINE_PREFIX")" -- env WINEPREFIX="$PDA_WINE_PREFIX" DISPLAY="$DISPLAY" xdotool search --onlyvisible --name "PDA" key alt+s 2>/dev/null || true
+  else
+    runuser --user "$(stat -c %U "$WINE_PREFIX")" -- env WINEPREFIX="$PDA_WINE_PREFIX" DISPLAY="$DISPLAY" xdotool search --onlyvisible --name "PDA" key alt+s 2>/dev/null || true
+  fi
+fi
+
+echo ""
+echo "All three processes running. Press Ctrl+C to stop."
+echo "Logs:"
+echo "  Power Center: $BUS_DIR/pwrcntr.log"
+echo "  Simio:        $BUS_DIR/simio.log"
+echo "  PDA.exe:      $BUS_DIR/pda.log"
+echo "  Bus capture:  $BUS_DIR/rs485-bus.jsonl"
+echo ""
+
+# Wait for interrupt
+wait

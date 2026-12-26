@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SUITE="${1:-rs485-handheld-contention-repro}"
+AQUALINKD_DIR="${2:-$HOME/git/AqualinkD}"
+VALIDATOR_DIR="${3:-$HOME/git/aqualinkd-validator}"
+WINE_PREFIX="${4:-$HOME/.wine-aqualink}"
+PDA_WINE_PREFIX="${5:-${PDA_WINE_PREFIX:-$HOME/.wine-aqualink-pda}}"
+DISPLAY_MODE="${6:-${DISPLAY_MODE:-headless}}"
+
+AQUALINKD_BINARY="$AQUALINKD_DIR/release/aqualinkd-amd64"
+VALIDATOR="$VALIDATOR_DIR/.venv/bin/aqualinkd-validator"
+BUS_BIN="$VALIDATOR_DIR/.venv/bin/aqualinkd-rs485-bus"
+CONFIG_TEMPLATE="$VALIDATOR_DIR/examples/aqualinkd-wsl.conf"
+SITE_TEMPLATE="$VALIDATOR_DIR/examples/aqualinkd-validator-rs485-bus.yaml"
+POWER_CENTER_HELPER="$VALIDATOR_DIR/contrib/power-center-helper/build/pwrcntr-control.exe"
+ARTIFACTS="$VALIDATOR_DIR/artifacts"
+RUNTIME_CONFIG="/tmp/aqualinkd-rs485-bus.conf"
+RUNTIME_SITE="/tmp/aqualinkd-validator-rs485-bus.yaml"
+LABEL="vscode-$SUITE"
+
+case "$SUITE" in
+  rs485-handheld-contention-repro|rs485-handheld-contention-fixed)
+    POWER_CENTER_MODEL="B29231 (16 Combo)"
+    MODE="jandy-rs485-bus"
+    PANEL_ACCESS="--panel-read-only"
+    ;;
+  pda-power-center-fast|pda-power-center-full)
+    POWER_CENTER_MODEL="B29231 (16 Combo)"
+    MODE="jandy-power-center"
+    PANEL_ACCESS="--panel-read-write"
+    ;;
+  *)
+    echo "ERROR: unsupported RS485 bus suite: $SUITE" >&2
+    exit 1
+    ;;
+esac
+
+for command in awk find python3 readlink sudo wine; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "ERROR: required command is not installed: $command" >&2
+    exit 1
+  fi
+done
+
+for required_file in \
+  "$AQUALINKD_BINARY" \
+  "$VALIDATOR" \
+  "$BUS_BIN" \
+  "$CONFIG_TEMPLATE" \
+  "$SITE_TEMPLATE" \
+  "$POWER_CENTER_HELPER"; do
+  if [ ! -f "$required_file" ]; then
+    echo "ERROR: required file is missing: $required_file" >&2
+    exit 1
+  fi
+done
+
+for required_directory in "$AQUALINKD_DIR/web" "$WINE_PREFIX"; do
+  if [ ! -d "$required_directory" ]; then
+    echo "ERROR: required directory is missing: $required_directory" >&2
+    exit 1
+  fi
+done
+
+if [ ! -d "$PDA_WINE_PREFIX" ]; then
+  echo "Creating a private handheld Wine prefix at $PDA_WINE_PREFIX"
+  cp -a "$WINE_PREFIX" "$PDA_WINE_PREFIX"
+fi
+
+for runtime_file in "$RUNTIME_CONFIG" "$RUNTIME_SITE"; do
+  if [ -L "$runtime_file" ]; then
+    echo "ERROR: refusing to replace symlink: $runtime_file" >&2
+    exit 1
+  fi
+  if [ -e "$runtime_file" ] && [ ! -O "$runtime_file" ]; then
+    echo "ERROR: runtime file is not owned by the current user: $runtime_file" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$ARTIFACTS"
+if [ ! -O "$ARTIFACTS" ]; then
+  echo "ERROR: artifact directory is not owned by the current user: $ARTIFACTS" >&2
+  exit 1
+fi
+
+sudo -n true
+
+BUS_PID=""
+BUS_DIR="$(mktemp -d /tmp/aqualinkd-rs485-bus.XXXXXX)"
+STATE_DIR="$(mktemp -d /tmp/aqualinkd-rs485-com.XXXXXX)"
+PANEL_COM_CHANGED=false
+PDA_COM_CHANGED=false
+
+backup_com_state() {
+  local prefix="$1" name="$2" port="$3"
+  local link="$prefix/dosdevices/${port,,}"
+  local state="$STATE_DIR/$name.state"
+  if [ -L "$link" ]; then
+    printf 'link\t%s\n' "$(readlink "$link")" >"$state"
+  else
+    printf 'missing\n' >"$state"
+  fi
+}
+
+restore_com_state() {
+  local prefix="$1" name="$2" port="$3" changed="$4"
+  local link="$prefix/dosdevices/${port,,}"
+  local state="$STATE_DIR/$name.state"
+  [ "$changed" = true ] || return 0
+  [ -f "$state" ] || return 0
+  if [ "$(cut -f1 "$state")" = "link" ]; then
+    local target
+    target="$(cut -f2- "$state")"
+    env WINEPREFIX="$prefix" wine reg add \
+      'HKLM\Software\Wine\Ports' /v "$port" /d "$target" /f \
+      >/dev/null 2>&1 || true
+    if [ -L "$link" ]; then
+      unlink "$link"
+    fi
+    ln -s "$target" "$link"
+  else
+    env WINEPREFIX="$prefix" wine reg delete \
+      'HKLM\Software\Wine\Ports' /v "$port" /f \
+      >/dev/null 2>&1 || true
+    if [ -L "$link" ]; then
+      unlink "$link"
+    fi
+  fi
+  env WINEPREFIX="$prefix" wineserver -k >/dev/null 2>&1 || true
+}
+
+configure_com_port() {
+  local prefix="$1" port="$2" target="$3"
+  local link="$prefix/dosdevices/${port,,}"
+  env WINEPREFIX="$prefix" wine reg add \
+    'HKLM\Software\Wine\Ports' /v "$port" /d "$target" /f >/dev/null
+  if [ -L "$link" ]; then
+    unlink "$link"
+  elif [ -e "$link" ]; then
+    echo "ERROR: Wine port path is not a symlink: $link" >&2
+    exit 1
+  fi
+  ln -s "$target" "$link"
+  env WINEPREFIX="$prefix" wineserver -k >/dev/null 2>&1 || true
+}
+
+copy_bus_artifacts() {
+  local latest
+  latest="$(
+    find "$ARTIFACTS" -mindepth 1 -maxdepth 1 -type d -name "*$LABEL*" \
+      -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -n1 | cut -d' ' -f2-
+  )"
+  [ -n "$latest" ] || return 0
+  cp "$BUS_DIR/ready.json" "$latest/rs485-bus-ready.json" 2>/dev/null || true
+  cp "$BUS_DIR/bus.json" "$latest/rs485-bus.json" 2>/dev/null || true
+  cp "$BUS_DIR/rs485-bus.jsonl" "$latest/rs485-bus.jsonl" 2>/dev/null || true
+}
+
+cleanup() {
+  status=$?
+  trap - EXIT HUP INT TERM
+
+  copy_bus_artifacts
+
+  if [ -n "$BUS_PID" ] && kill -0 "$BUS_PID" 2>/dev/null; then
+    kill -TERM "$BUS_PID" 2>/dev/null || true
+    wait "$BUS_PID" 2>/dev/null || true
+  fi
+
+  restore_com_state "$WINE_PREFIX" panel COM3 "$PANEL_COM_CHANGED"
+  restore_com_state "$PDA_WINE_PREFIX" handheld COM3 "$PDA_COM_CHANGED"
+
+  sudo -n chown -R "$(id -u):$(id -g)" "$ARTIFACTS" || status=1
+  rm -rf "$STATE_DIR"
+  exit "$status"
+}
+trap cleanup EXIT HUP INT TERM
+
+"$BUS_BIN" \
+  --run-dir "$BUS_DIR" \
+  --node panel \
+  --node handheld \
+  --node aqd-1 \
+  >"$BUS_DIR/bus.stdout" 2>&1 &
+BUS_PID=$!
+
+export AQUALINKD_RS485_BUS_DIR="$BUS_DIR"
+
+for _ in {1..100}; do
+  if [ -f "$BUS_DIR/ready.json" ]; then
+    break
+  fi
+  if ! kill -0 "$BUS_PID" 2>/dev/null; then
+    echo "ERROR: virtual RS485 bus exited during startup" >&2
+    sed -n '1,120p' "$BUS_DIR/bus.stdout" >&2
+    exit 1
+  fi
+  sleep 0.05
+done
+if [ ! -f "$BUS_DIR/ready.json" ]; then
+  echo "ERROR: timed out waiting for the virtual RS485 bus" >&2
+  exit 1
+fi
+
+PANEL_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["panel"]["slave"])' "$BUS_DIR/ready.json")"
+HANDHELD_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["handheld"]["slave"])' "$BUS_DIR/ready.json")"
+AQUALINKD_TTY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nodes"]["aqd-1"]["slave"])' "$BUS_DIR/ready.json")"
+
+for tty in "$PANEL_TTY" "$HANDHELD_TTY" "$AQUALINKD_TTY"; do
+  if [ ! -c "$tty" ]; then
+    echo "ERROR: bus endpoint is not a character device: $tty" >&2
+    exit 1
+  fi
+done
+
+umask 077
+awk \
+  -v serial_port="$AQUALINKD_TTY" \
+  -v web_directory="$AQUALINKD_DIR/web/" \
+  '
+    /^[[:space:]]*serial_port[[:space:]]*=/ {
+      print "serial_port = " serial_port
+      next
+    }
+    /^[[:space:]]*web_directory[[:space:]]*=/ {
+      print "web_directory = " web_directory
+      next
+    }
+    { print }
+  ' "$CONFIG_TEMPLATE" >"$RUNTIME_CONFIG"
+
+awk \
+  -v helper="$POWER_CENTER_HELPER" \
+  -v wine_prefix="$WINE_PREFIX" \
+  -v pda_prefix="$PDA_WINE_PREFIX" \
+  -v model="$POWER_CENTER_MODEL" \
+  '
+    /^power_center:[[:space:]]*$/ { section = "power_center" }
+    /^handheld_pda:[[:space:]]*$/ { section = "handheld_pda" }
+    /^[^[:space:]#][^:]*:/ { if ($0 !~ /^power_center:/ && $0 !~ /^handheld_pda:/) section = "" }
+    section == "power_center" && /^[[:space:]]*helper:/ {
+      print "  helper: " helper
+      next
+    }
+    section == "power_center" && /^[[:space:]]*wine_prefix:/ {
+      print "  wine_prefix: " wine_prefix
+      next
+    }
+    section == "power_center" && /^[[:space:]]*model:/ {
+      print "  model: \"" model "\""
+      next
+    }
+    section == "handheld_pda" && /^[[:space:]]*wine_prefix:/ {
+      print "  wine_prefix: " pda_prefix
+      next
+    }
+    { print }
+  ' "$SITE_TEMPLATE" >"$RUNTIME_SITE"
+
+backup_com_state "$WINE_PREFIX" panel COM3
+backup_com_state "$PDA_WINE_PREFIX" handheld COM3
+PANEL_COM_CHANGED=true
+PDA_COM_CHANGED=true
+configure_com_port "$WINE_PREFIX" COM3 "$PANEL_TTY"
+configure_com_port "$PDA_WINE_PREFIX" COM3 "$HANDHELD_TTY"
+
+echo "Running $SUITE on a shared virtual RS485 bus"
+echo "  Power Center: $PANEL_TTY (Wine COM3)"
+echo "  PDA.exe:      $HANDHELD_TTY (Wine COM3)"
+echo "  AqualinkD:    $AQUALINKD_TTY"
+echo "  Display mode: $DISPLAY_MODE"
+echo "  Bus capture:  $BUS_DIR/rs485-bus.jsonl"
+echo "  Config:       $RUNTIME_CONFIG"
+echo "  Site profile: $RUNTIME_SITE"
+echo "  Artifacts:    $ARTIFACTS"
+
+set +e
+sudo -n DISPLAY="${DISPLAY:-:0}" XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" AQUALINKD_RS485_BUS_DIR="$BUS_DIR" "$VALIDATOR" run \
+  --mode "$MODE" \
+  --power-center-display "$DISPLAY_MODE" \
+  "$PANEL_ACCESS" \
+  --aqualinkd "$AQUALINKD_BINARY" \
+  --config "$RUNTIME_CONFIG" \
+  --site-config "$RUNTIME_SITE" \
+  --artifacts "$ARTIFACTS" \
+  --duration "${AQUALINKD_RS485_DURATION:-300}" \
+  --pda-sleep-timeout "${AQUALINKD_RS485_SLEEP_TIMEOUT:-180}" \
+  --handheld-contention-timeout "${AQUALINKD_RS485_CONTENTION_TIMEOUT:-120}" \
+  --label "$LABEL" \
+  "$SUITE"
+status=$?
+set -e
+exit "$status"

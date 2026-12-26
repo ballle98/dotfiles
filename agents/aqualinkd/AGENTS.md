@@ -104,6 +104,66 @@ Verified host state - do not reuse 24.04 recipes from the validator wiki.
 - Required trailers:
   `Assisted-by: <Tool>:<Model>` and `Signed-off-by: <Name> <email>`
 
+## Virtual RS485 Bus (added 2026-12-11)
+
+The validator now includes a Linux virtual RS485 bus simulator for multi-node
+validation. It replaces the `socat` PTY pair with an N-node fanout hub.
+
+### Topology
+
+```text
+Wine prefix A: Pwrcntr.exe + Simio.exe  -> bus node "panel" (COM3)
+Wine prefix B: PDA.exe (AquaPalm)       -> bus node "handheld" (COM3)
+AqualinkD under validator supervision   -> bus node "aqd-1"
+...additional AqualinkD instances        -> bus nodes "aqd-2", "aqd-N"
+```
+
+### New components
+
+- **CLI**: `aqualinkd-rs485-bus` (entry point in `pyproject.toml`, impl in
+  `src/aqualinkd_validator/rs485_bus/`). Creates one PTY per node, fans out
+  bytes to all other nodes (no local echo), publishes stable symlinks under
+  `<run-dir>/nodes/<name>` and a `ready.json` map.
+- **Runner**: `bin/run-aqualinkd-rs485-bus` (dotfiles). Starts the bus, maps
+  Wine COM3 for panel and handheld prefixes to the bus PTYs, renders configs,
+  runs validator with `--mode jandy-rs485-bus`. Restores COM state on exit.
+- **Site config**: `handheld_pda` section in `aqualinkd-validator-rs485-bus.yaml`
+  specifies the handheld Wine prefix and COM port.
+- **Handheld session**: `ManagedWineHandheldSession` in
+  `adapters/handheld_pda_session.py` - isolated Wine prefix, Xvfb display,
+  prefix lock, `power_on()` via `xdotool` (Alt+S).
+- **Contention test**: `rs485-handheld-contention-repro` suite reproduces
+  AqualinkD#566 by injecting simulated handheld ACKs onto the bus while
+  AqualinkD is awake, triggering `Serial read bad Jandy checksum` / `BAD PACKET`.
+
+### Verified on this host
+
+- `pda-power-center-fast` passes through the 3-node bus (panel + aqd-1 + handheld).
+- `rs485-handheld-contention-repro` passes, reproduces #566 signature.
+- All 230 unit tests pass (`ruff`, `mypy --strict` clean).
+
+### Key files
+
+- `src/aqualinkd_validator/rs485_bus/bus.py` - core fanout logic
+- `src/aqualinkd_validator/rs485_bus/cli.py` - CLI entry point
+- `src/aqualinkd_validator/adapters/handheld_pda_session.py` - PDA.exe Wine session
+- `src/aqualinkd_validator/site_config.py` - `HandheldPdaSiteConfig`
+- `src/aqualinkd_validator/run_targets.py` - `jandy-rs485-bus` mode, contention target
+- `src/aqualinkd_validator/pda_scenario.py` - `_test_handheld_contention`, simulated ACK injection
+- `examples/aqualinkd-validator-rs485-bus.yaml` - site profile template
+- `bin/run-aqualinkd-rs485-bus` - dotfiles runner (headless/desktop)
+- `bin/run-aqualinkd-rs485-bus-vnc` - dotfiles runner with VNC-accessible virtual display
+
+### Display modes
+
+| Runner | Mode | Use case |
+|--------|------|----------|
+| `run-aqualinkd-rs485-bus` | `--power-center-display headless` (default) | CI, automated runs |
+| `run-aqualinkd-rs485-bus` | `--power-center-display desktop` / `DISPLAY_MODE=desktop` | Local debugging with real X11 display (requires `DISPLAY` and `XAUTHORITY`) |
+| `run-aqualinkd-rs485-bus-vnc` | VNC virtual display (always) | Headless debugging, remote viewing via `vncviewer localhost:5901` (pass: `aqualinkd`) |
+
+The VNC runner starts Xvfb + x11vnc on `:1` (port 5901), so Power Center and PDA.exe windows are viewable remotely without a physical display.
+
 ## Quick Links
 
 - Handoff (Wine setup, local and untracked): `handoffs/HANDOFF-wine11-ubuntu2604-setup.md`
